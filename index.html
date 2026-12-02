@@ -194,9 +194,10 @@ async function generate() {
   setStatus('生成中…', false);
   outputEl.innerHTML = '<span class="caret"></span>';
   let full = '';
+  let resp = null;
 
   try {
-    const resp = await fetch('/api/name', {
+    resp = await fetch('/api/name', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ requirement, style, model }),
@@ -204,7 +205,7 @@ async function generate() {
 
     if (!resp.ok) {
       const j = await resp.json().catch(() => ({ error: resp.statusText }));
-      throw new Error(j.error || '请求失败');
+      throw new Error(j.error || `服务器返回错误（HTTP ${resp.status}）`);
     }
 
     const reader = resp.body.getReader();
@@ -239,7 +240,11 @@ async function generate() {
       }
     }
   } catch (err) {
-    inlineErr.textContent = err.message;
+    const raw = err && err.message ? err.message : '';
+    const networkLike = !resp || raw === 'Failed to fetch' || /NetworkError|Load failed|超时|timeout/i.test(raw);
+    inlineErr.textContent = networkLike
+      ? '无法连接到服务器：国内访问 Vercel/Supabase 常被网络重置，请确认已开启代理后重试；若为本地调试，可运行 node server.js 访问 localhost。'
+      : raw || '请求失败';
     setStatus('', false);
   } finally {
     goBtn.disabled = false;
