@@ -132,6 +132,7 @@ async function streamUpstream(res, config, messages) {
     throw new Error(`上游返回 ${resp.status}：${body.slice(0, 300)}`);
   }
 
+  if (!resp.body) throw new Error('上游未返回流式响应（响应体为空）');
   const reader = resp.body.getReader();
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
@@ -206,7 +207,6 @@ module.exports = async function handler(req, res) {
   if (typeof res.flushHeaders === 'function') res.flushHeaders();
 
   const useReal = Boolean(config.apiKey);
-  const modelName = useReal ? `${modelKey}:${config.model}` : `${modelKey}:demo`;
   const messages = [
     { role: 'system', content: SYSTEM_PROMPT },
     {
@@ -216,6 +216,7 @@ module.exports = async function handler(req, res) {
   ];
 
   let fullText = '';
+  let upstreamError = null;
   try {
     if (useReal) {
       fullText = await streamUpstream(res, config, messages);
@@ -224,15 +225,24 @@ module.exports = async function handler(req, res) {
       await streamDemo(res, requirement);
     }
   } catch (err) {
+    upstreamError = err;
     console.error('[api/name] 生成失败：', err.message);
-    sseWrite(res, { error: `生成失败：${err.message}` });
+    // 真实模型鉴权失败 / 限流 / 上游报错时，不把页面卡死：
+    // 自动降级到演示模式，保证结果区始终能看到 3 组名字方案。
+    sseWrite(res, { error: `真实模型调用失败，已切换演示模式：${err.message}` });
+    fullText = demoText(requirement);
+    await streamDemo(res, requirement);
   }
+
+  // 上游调用失败后降级演示：即便配了 key，也按演示模式标记入库
+  const degraded = Boolean(upstreamError);
+  const modelName = useReal && !degraded ? `${modelKey}:${config.model}` : `${modelKey}:demo`;
 
   if (fullText) {
     const saved = await saveHistory({ requirement, result: fullText, model: modelName });
-    sseWrite(res, { done: true, model: modelName, demo: !useReal, saved });
+    sseWrite(res, { done: true, model: modelName, demo: !useReal || degraded, saved, fallback: degraded });
   } else {
-    sseWrite(res, { done: true, model: modelName, demo: !useReal, saved: { saved: false } });
+    sseWrite(res, { done: true, model: modelName, demo: !useReal || degraded, saved: { saved: false } });
   }
   res.end();
 };
